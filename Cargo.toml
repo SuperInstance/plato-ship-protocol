@@ -1,0 +1,10 @@
+[package]
+name = "plato-ship-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Ship Interconnection Protocol — 6-layer trait definitions for the Plato network stack"
+license = "MIT"
+repository = "https://github.com/SuperInstance/plato-ship-protocol"
+
+[dependencies]
