@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: plato-ship-protocol
+Version: 0.1.0
+Summary: Ship protocol — vessel identity, fleet positioning, hull constraints
+License: MIT
+Requires-Python: >=3.8

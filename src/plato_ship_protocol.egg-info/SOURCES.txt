@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+src/plato_ship_protocol/__init__.py
+src/plato_ship_protocol/protocol.py
+src/plato_ship_protocol.egg-info/PKG-INFO
+src/plato_ship_protocol.egg-info/SOURCES.txt
+src/plato_ship_protocol.egg-info/dependency_links.txt
+src/plato_ship_protocol.egg-info/top_level.txt
