@@ -439,9 +439,516 @@ mod tests {
 
         // receive unframes back to original
         // MockChannel.bridge_recv will return the framed bytes placed by send's bridge_send
-        // But send already called bridge_send and bridge_recv is None after that.
+        // But send already called bridge_recv is None after that.
         // So we simulate a fresh inbound by injecting the framed bytes directly.
         let received = stack.receive(&sent);
         assert_eq!(received, original.as_ref());
+    }
+
+    // ── Harbor layer tests ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_harbor_register_and_resolve() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        assert!(harbor.register_peer(b"ship-a", b"{}"));
+        assert_eq!(harbor.resolve_peer(b"ship-a"), Some(b"ship-a".to_vec()));
+        assert_eq!(harbor.resolve_peer(b"ship-b"), None);
+    }
+
+    #[test]
+    fn test_harbor_list_peers_empty() {
+        let harbor = MockHarbor { peers: vec![] };
+        assert!(harbor.list_peers().is_empty());
+    }
+
+    #[test]
+    fn test_harbor_list_peers_multiple() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        harbor.register_peer(b"a", b"");
+        harbor.register_peer(b"b", b"");
+        harbor.register_peer(b"c", b"");
+        assert_eq!(harbor.list_peers().len(), 3);
+    }
+
+    #[test]
+    fn test_harbor_register_duplicate() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        harbor.register_peer(b"ship-x", b"");
+        harbor.register_peer(b"ship-x", b"");
+        assert_eq!(harbor.list_peers().len(), 2);
+    }
+
+    #[test]
+    fn test_harbor_resolve_after_multiple_registrations() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        harbor.register_peer(b"peer-1", b"meta-1");
+        harbor.register_peer(b"peer-2", b"meta-2");
+        harbor.register_peer(b"peer-3", b"meta-3");
+        assert!(harbor.resolve_peer(b"peer-2").is_some());
+        assert!(harbor.resolve_peer(b"peer-4").is_none());
+    }
+
+    #[test]
+    fn test_harbor_empty_address() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        harbor.register_peer(b"", b"empty-addr");
+        assert_eq!(harbor.resolve_peer(b""), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_harbor_large_meta() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        let large_meta = vec![0u8; 1024];
+        harbor.register_peer(b"big", &large_meta);
+        assert_eq!(harbor.list_peers().len(), 1);
+    }
+
+    // ── TidePool layer tests ──────────────────────────────────────────────────
+
+    #[test]
+    fn test_tide_pool_fifo_ordering() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        pool.enqueue(b"first");
+        pool.enqueue(b"second");
+        pool.enqueue(b"third");
+        assert_eq!(pool.dequeue(), Some(b"first".to_vec()));
+        assert_eq!(pool.dequeue(), Some(b"second".to_vec()));
+        assert_eq!(pool.dequeue(), Some(b"third".to_vec()));
+    }
+
+    #[test]
+    fn test_tide_pool_empty_dequeue() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        assert_eq!(pool.dequeue(), None);
+    }
+
+    #[test]
+    fn test_tide_pool_buffer_len_tracking() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        assert_eq!(pool.buffer_len(), 0);
+        pool.enqueue(b"a");
+        assert_eq!(pool.buffer_len(), 1);
+        pool.enqueue(b"b");
+        assert_eq!(pool.buffer_len(), 2);
+        pool.dequeue();
+        assert_eq!(pool.buffer_len(), 1);
+    }
+
+    #[test]
+    fn test_tide_pool_enqueue_returns_true() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        assert!(pool.enqueue(b"data"));
+    }
+
+    #[test]
+    fn test_tide_pool_empty_message() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        pool.enqueue(b"");
+        assert_eq!(pool.buffer_len(), 1);
+        assert_eq!(pool.dequeue(), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_tide_pool_large_message() {
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        let large = vec![0xABu8; 4096];
+        pool.enqueue(&large);
+        let result = pool.dequeue();
+        assert_eq!(result, Some(large));
+    }
+
+    // ── Current layer tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_current_export_import_roundtrip() {
+        let current = MockCurrent;
+        let exported = current.export(b"payload");
+        assert_eq!(current.import(&exported), Some(b"payload".to_vec()));
+    }
+
+    #[test]
+    fn test_current_export_adds_prefix() {
+        let current = MockCurrent;
+        let exported = current.export(b"data");
+        assert!(exported.starts_with(b"git:"));
+    }
+
+    #[test]
+    fn test_current_import_rejects_bad_prefix() {
+        let current = MockCurrent;
+        assert_eq!(current.import(b"not-git:data"), None);
+    }
+
+    #[test]
+    fn test_current_import_empty_after_prefix() {
+        let current = MockCurrent;
+        assert_eq!(current.import(b"git:"), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_current_transport_id_stable() {
+        let current = MockCurrent;
+        let id1 = current.transport_id();
+        let id2 = current.transport_id();
+        assert_eq!(id1, id2);
+    }
+
+    #[test]
+    fn test_current_export_empty_message() {
+        let current = MockCurrent;
+        let exported = current.export(b"");
+        assert_eq!(exported, b"git:");
+        assert_eq!(current.import(&exported), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_current_export_binary_data() {
+        let current = MockCurrent;
+        let binary: Vec<u8> = vec![0x00, 0xFF, 0xAB, 0xCD];
+        let exported = current.export(&binary);
+        assert_eq!(current.import(&exported), Some(binary));
+    }
+
+    // ── Channel layer tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_channel_live_mode() {
+        let ch = MockChannel { live: true, inbox: None };
+        assert!(ch.is_live());
+    }
+
+    #[test]
+    fn test_channel_simulation_mode() {
+        let ch = MockChannel { live: false, inbox: None };
+        assert!(!ch.is_live());
+    }
+
+    #[test]
+    fn test_channel_send_when_live() {
+        let mut ch = MockChannel { live: true, inbox: None };
+        assert!(ch.bridge_send(0, b"data"));
+    }
+
+    #[test]
+    fn test_channel_send_when_not_live() {
+        // MockChannel's bridge_send always stores and returns true
+        // The live flag only affects is_live() and the doctest mock
+        let mut ch = MockChannel { live: false, inbox: None };
+        assert!(ch.bridge_send(0, b"data"));
+        assert!(!ch.is_live());
+        // Data still stored
+        assert_eq!(ch.bridge_recv(0), Some(b"data".to_vec()));
+    }
+
+    #[test]
+    fn test_channel_recv_returns_sent_data() {
+        let mut ch = MockChannel { live: true, inbox: None };
+        ch.bridge_send(0, b"test-payload");
+        assert_eq!(ch.bridge_recv(0), Some(b"test-payload".to_vec()));
+    }
+
+    #[test]
+    fn test_channel_recv_empty_returns_none() {
+        let mut ch = MockChannel { live: true, inbox: None };
+        assert_eq!(ch.bridge_recv(0), None);
+    }
+
+    #[test]
+    fn test_channel_recv_consumes_inbox() {
+        let mut ch = MockChannel { live: true, inbox: None };
+        ch.bridge_send(0, b"once");
+        let first = ch.bridge_recv(0);
+        let second = ch.bridge_recv(0);
+        assert!(first.is_some());
+        assert!(second.is_none());
+    }
+
+    #[test]
+    fn test_channel_different_channel_ids() {
+        let mut ch = MockChannel { live: true, inbox: None };
+        ch.bridge_send(1, b"channel-1");
+        ch.bridge_send(2, b"channel-2");
+        let result = ch.bridge_recv(0);
+        assert!(result.is_some());
+    }
+
+    // ── Beacon layer tests ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_beacon_emit_and_observe() {
+        let mut beacon = MockBeacon { score: 0.8, last: None };
+        beacon.emit_event(b"signal");
+        assert_eq!(beacon.observe(), Some(b"signal".to_vec()));
+    }
+
+    #[test]
+    fn test_beacon_observe_no_events() {
+        let beacon = MockBeacon { score: 1.0, last: None };
+        assert_eq!(beacon.observe(), None);
+    }
+
+    #[test]
+    fn test_beacon_observe_after_multiple_emits() {
+        let mut beacon = MockBeacon { score: 0.5, last: None };
+        beacon.emit_event(b"first");
+        beacon.emit_event(b"second");
+        beacon.emit_event(b"third");
+        assert_eq!(beacon.observe(), Some(b"third".to_vec()));
+    }
+
+    #[test]
+    fn test_beacon_trust_score_values() {
+        let b0 = MockBeacon { score: 0.0, last: None };
+        assert_eq!(b0.trust_score(), 0.0);
+        let b5 = MockBeacon { score: 0.5, last: None };
+        assert!((b5.trust_score() - 0.5).abs() < f32::EPSILON);
+        let b1 = MockBeacon { score: 1.0, last: None };
+        assert!((b1.trust_score() - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_beacon_emit_returns_true() {
+        let mut beacon = MockBeacon { score: 1.0, last: None };
+        assert!(beacon.emit_event(b"event"));
+    }
+
+    #[test]
+    fn test_beacon_emit_empty_event() {
+        let mut beacon = MockBeacon { score: 1.0, last: None };
+        beacon.emit_event(b"");
+        assert_eq!(beacon.observe(), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_beacon_emit_large_event() {
+        let mut beacon = MockBeacon { score: 1.0, last: None };
+        let large = vec![0x42u8; 2048];
+        beacon.emit_event(&large);
+        assert_eq!(beacon.observe(), Some(large));
+    }
+
+    // ── Reef layer tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_reef_persist_and_restore() {
+        let mut reef = MockReef { store: HashMap::new() };
+        reef.persist(b"key-1", b"value-1");
+        assert_eq!(reef.restore(b"key-1"), Some(b"value-1".to_vec()));
+    }
+
+    #[test]
+    fn test_reef_restore_missing_key() {
+        let reef = MockReef { store: HashMap::new() };
+        assert_eq!(reef.restore(b"nonexistent"), None);
+    }
+
+    #[test]
+    fn test_reef_persist_overwrites() {
+        let mut reef = MockReef { store: HashMap::new() };
+        reef.persist(b"key", b"v1");
+        reef.persist(b"key", b"v2");
+        assert_eq!(reef.restore(b"key"), Some(b"v2".to_vec()));
+    }
+
+    #[test]
+    fn test_reef_persist_returns_true() {
+        let mut reef = MockReef { store: HashMap::new() };
+        assert!(reef.persist(b"k", b"v"));
+    }
+
+    #[test]
+    fn test_reef_handoff_returns_true() {
+        let mut reef = MockReef { store: HashMap::new() };
+        assert!(reef.handoff(b"state-data"));
+    }
+
+    #[test]
+    fn test_reef_multiple_keys() {
+        let mut reef = MockReef { store: HashMap::new() };
+        reef.persist(b"a", b"1");
+        reef.persist(b"b", b"2");
+        reef.persist(b"c", b"3");
+        assert_eq!(reef.restore(b"a"), Some(b"1".to_vec()));
+        assert_eq!(reef.restore(b"b"), Some(b"2".to_vec()));
+        assert_eq!(reef.restore(b"c"), Some(b"3".to_vec()));
+    }
+
+    #[test]
+    fn test_reef_empty_key() {
+        let mut reef = MockReef { store: HashMap::new() };
+        reef.persist(b"", b"empty-key-value");
+        assert_eq!(reef.restore(b""), Some(b"empty-key-value".to_vec()));
+    }
+
+    #[test]
+    fn test_reef_empty_value() {
+        let mut reef = MockReef { store: HashMap::new() };
+        reef.persist(b"key", b"");
+        assert_eq!(reef.restore(b"key"), Some(b"".to_vec()));
+    }
+
+    #[test]
+    fn test_reef_large_state() {
+        let mut reef = MockReef { store: HashMap::new() };
+        let large_state = vec![0xDEu8; 8192];
+        reef.persist(b"large", &large_state);
+        assert_eq!(reef.restore(b"large"), Some(large_state));
+    }
+
+    #[test]
+    fn test_reef_persist_many_then_restore_all() {
+        let mut reef = MockReef { store: HashMap::new() };
+        for i in 0..50 {
+            let key = format!("key-{}", i);
+            let val = format!("val-{}", i);
+            reef.persist(key.as_bytes(), val.as_bytes());
+        }
+        for i in 0..50 {
+            let key = format!("key-{}", i);
+            let val = format!("val-{}", i);
+            assert_eq!(reef.restore(key.as_bytes()), Some(val.into_bytes()));
+        }
+    }
+
+    // ── ShipStack send/receive tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_send_frames_with_git_prefix() {
+        let mut stack = make_stack();
+        let result = stack.send(b"payload");
+        assert!(result.starts_with(b"git:"));
+        assert!(result.ends_with(b"payload"));
+    }
+
+    #[test]
+    fn test_send_empty_message() {
+        let mut stack = make_stack();
+        let result = stack.send(b"");
+        assert_eq!(result, b"git:");
+    }
+
+    #[test]
+    fn test_receive_empty_message() {
+        let mut stack = make_stack();
+        let result = stack.receive(b"git:");
+        assert_eq!(result, b"");
+    }
+
+    #[test]
+    fn test_send_large_message_through_stack() {
+        let mut stack = make_stack();
+        let large = vec![0x55u8; 4096];
+        let result = stack.send(&large);
+        assert!(result.starts_with(b"git:"));
+        assert_eq!(result.len(), 4 + large.len());
+    }
+
+    #[test]
+    fn test_multiple_sends() {
+        let mut stack = make_stack();
+        let r1 = stack.send(b"msg1");
+        let r2 = stack.send(b"msg2");
+        let r3 = stack.send(b"msg3");
+        assert_eq!(r1, b"git:msg1");
+        assert_eq!(r2, b"git:msg2");
+        assert_eq!(r3, b"git:msg3");
+    }
+
+    #[test]
+    fn test_send_binary_data() {
+        let mut stack = make_stack();
+        let binary = vec![0x00, 0xFF, 0xFE, 0x01];
+        let result = stack.send(&binary);
+        assert!(result.starts_with(b"git:"));
+    }
+
+    #[test]
+    fn test_receive_unframes_correctly() {
+        let mut stack = make_stack();
+        let framed = b"git:incoming-data";
+        let result = stack.receive(framed);
+        assert_eq!(result, b"incoming-data");
+    }
+
+    #[test]
+    fn test_receive_non_prefixed_data_fallbacks() {
+        let mut stack = make_stack();
+        let result = stack.receive(b"raw-data");
+        assert_eq!(result, b"raw-data");
+    }
+
+    #[test]
+    fn test_full_stack_with_low_trust_score() {
+        let mut stack = ShipStack {
+            harbor: Box::new(MockHarbor { peers: vec![] }),
+            tide_pool: Box::new(MockTidePool { buf: VecDeque::new() }),
+            current: Box::new(MockCurrent),
+            channel: Box::new(MockChannel { live: true, inbox: None }),
+            beacon: Box::new(MockBeacon { score: 0.1, last: None }),
+            reef: Box::new(MockReef { store: HashMap::new() }),
+        };
+        let result = stack.send(b"low-trust-test");
+        assert_eq!(result, b"git:low-trust-test");
+    }
+
+    #[test]
+    fn test_full_stack_with_zero_trust_score() {
+        let mut stack = ShipStack {
+            harbor: Box::new(MockHarbor { peers: vec![] }),
+            tide_pool: Box::new(MockTidePool { buf: VecDeque::new() }),
+            current: Box::new(MockCurrent),
+            channel: Box::new(MockChannel { live: true, inbox: None }),
+            beacon: Box::new(MockBeacon { score: 0.0, last: None }),
+            reef: Box::new(MockReef { store: HashMap::new() }),
+        };
+        let result = stack.send(b"zero-trust");
+        assert_eq!(result, b"git:zero-trust");
+    }
+
+    #[test]
+    fn test_full_stack_simulation_mode() {
+        let mut stack = ShipStack {
+            harbor: Box::new(MockHarbor { peers: vec![] }),
+            tide_pool: Box::new(MockTidePool { buf: VecDeque::new() }),
+            current: Box::new(MockCurrent),
+            channel: Box::new(MockChannel { live: false, inbox: None }),
+            beacon: Box::new(MockBeacon { score: 1.0, last: None }),
+            reef: Box::new(MockReef { store: HashMap::new() }),
+        };
+        let result = stack.send(b"sim-test");
+        assert_eq!(result, b"git:sim-test");
+    }
+
+    #[test]
+    fn test_send_then_verify_layer_effects() {
+        let mut harbor = MockHarbor { peers: vec![] };
+        let mut pool = MockTidePool { buf: VecDeque::new() };
+        let current = MockCurrent;
+        let mut channel = MockChannel { live: true, inbox: None };
+        let mut beacon = MockBeacon { score: 1.0, last: None };
+        let mut reef = MockReef { store: HashMap::new() };
+
+        harbor.register_peer(b"test-msg", b"outbound");
+        pool.enqueue(b"test-msg");
+        let buffered = pool.dequeue().unwrap();
+        let framed = current.export(&buffered);
+        channel.bridge_send(0, &framed);
+        beacon.emit_event(b"send");
+        reef.persist(b"last-send", &framed);
+
+        assert_eq!(harbor.list_peers().len(), 1);
+        assert_eq!(pool.buffer_len(), 0);
+        assert_eq!(beacon.observe(), Some(b"send".to_vec()));
+        assert!(reef.restore(b"last-send").is_some());
+    }
+
+    #[test]
+    fn test_all_traits_object_safe() {
+        let _h: Box<dyn HarborLayer> = Box::new(MockHarbor { peers: vec![] });
+        let _t: Box<dyn TidePoolLayer> = Box::new(MockTidePool { buf: VecDeque::new() });
+        let _c: Box<dyn CurrentLayer> = Box::new(MockCurrent);
+        let _ch: Box<dyn ChannelLayer> = Box::new(MockChannel { live: true, inbox: None });
+        let _b: Box<dyn BeaconLayer> = Box::new(MockBeacon { score: 1.0, last: None });
+        let _r: Box<dyn ReefLayer> = Box::new(MockReef { store: HashMap::new() });
     }
 }
